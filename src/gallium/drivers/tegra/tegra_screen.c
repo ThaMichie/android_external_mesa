@@ -129,7 +129,8 @@ tegra_screen_can_create_resource(struct pipe_screen *pscreen,
 }
 
 static int tegra_screen_import_resource(struct tegra_screen *screen,
-                                        struct tegra_resource *resource)
+                                        struct tegra_resource *resource,
+                                        struct pipe_resource *gpu)
 {
    struct winsys_handle handle;
    bool status;
@@ -139,7 +140,7 @@ static int tegra_screen_import_resource(struct tegra_screen *screen,
    handle.modifier = DRM_FORMAT_MOD_INVALID;
    handle.type = WINSYS_HANDLE_TYPE_FD;
 
-   status = screen->gpu->resource_get_handle(screen->gpu, NULL, resource->gpu,
+   status = screen->gpu->resource_get_handle(screen->gpu, NULL, gpu,
                                              &handle, 0);
    if (!status)
       return -EINVAL;
@@ -187,21 +188,48 @@ tegra_screen_resource_create(struct pipe_screen *pscreen,
     * specifying a modifier but still query the modifier associated with the
     * resource (e.g. using gbm_bo_get_modifier()) before handing it to the
     * framebuffer creation API (such as the DRM_IOCTL_MODE_ADDFB2 IOCTL).
+    *
+    * The GPU can't render into pitch-linear buffers in all cases, though:
+    * the 3D engine can't use a depth buffer together with a pitch-linear
+    * color buffer, so depth clears and depth-tested draws would fail (and
+    * nothing is drawn). Unless the application asks for a linear buffer,
+    * render into a resource with the GPU's preferred layout instead, and
+    * copy it into a pitch-linear buffer for display when the resource is
+    * flushed (on buffer swaps).
     */
-   if (template->bind & PIPE_BIND_SCANOUT)
+   if ((template->bind & PIPE_BIND_SCANOUT) &&
+       !(template->bind & PIPE_BIND_LINEAR)) {
       modifier = DRM_FORMAT_MOD_LINEAR;
 
-   resource->gpu = screen->gpu->resource_create_with_modifiers(screen->gpu,
-                                                               template,
-                                                               &modifier, 1);
-   if (!resource->gpu)
-      goto free;
+      resource->gpu = screen->gpu->resource_create(screen->gpu, template);
+      if (!resource->gpu)
+         goto free;
 
-   /* import scanout buffers for display */
-   if (template->bind & PIPE_BIND_SCANOUT) {
-      err = tegra_screen_import_resource(screen, resource);
+      resource->scanout =
+         screen->gpu->resource_create_with_modifiers(screen->gpu, template,
+                                                     &modifier, 1);
+      if (!resource->scanout)
+         goto destroy;
+
+      err = tegra_screen_import_resource(screen, resource, resource->scanout);
       if (err < 0)
          goto destroy;
+   } else {
+      if (template->bind & PIPE_BIND_SCANOUT)
+         modifier = DRM_FORMAT_MOD_LINEAR;
+
+      resource->gpu =
+         screen->gpu->resource_create_with_modifiers(screen->gpu, template,
+                                                     &modifier, 1);
+      if (!resource->gpu)
+         goto free;
+
+      /* import scanout buffers for display */
+      if (template->bind & PIPE_BIND_SCANOUT) {
+         err = tegra_screen_import_resource(screen, resource, resource->gpu);
+         if (err < 0)
+            goto destroy;
+      }
    }
 
    memcpy(&resource->base, resource->gpu, sizeof(*resource->gpu));
@@ -215,6 +243,7 @@ tegra_screen_resource_create(struct pipe_screen *pscreen,
    return &resource->base;
 
 destroy:
+   pipe_resource_reference(&resource->scanout, NULL);
    screen->gpu->resource_destroy(screen->gpu, resource->gpu);
 free:
    free(resource);
@@ -307,7 +336,9 @@ tegra_screen_resource_get_handle(struct pipe_screen *pscreen,
    } else {
       ret = screen->gpu->resource_get_handle(screen->gpu,
                                              context ? context->gpu : NULL,
-                                             resource->gpu, handle, usage);
+                                             resource->scanout ?
+                                             resource->scanout : resource->gpu,
+                                             handle, usage);
    }
 
    return ret;
@@ -322,6 +353,7 @@ tegra_screen_resource_destroy(struct pipe_screen *pscreen,
    /* adjust private reference count */
    p_atomic_add(&resource->gpu->reference.count, -resource->refcount);
    pipe_resource_reference(&resource->gpu, NULL);
+   pipe_resource_reference(&resource->scanout, NULL);
    free(resource);
 }
 
@@ -447,7 +479,7 @@ tegra_screen_resource_create_with_modifiers(struct pipe_screen *pscreen,
    if (!resource->gpu)
       goto free;
 
-   err = tegra_screen_import_resource(screen, resource);
+   err = tegra_screen_import_resource(screen, resource, resource->gpu);
    if (err < 0)
       goto destroy;
 
