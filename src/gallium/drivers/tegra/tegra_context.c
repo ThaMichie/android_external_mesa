@@ -164,7 +164,8 @@ tegra_get_query_result_resource(struct pipe_context *pcontext,
    struct tegra_context *context = to_tegra_context(pcontext);
 
    context->gpu->get_query_result_resource(context->gpu, query, flags,
-                                           result_type, index, resource,
+                                           result_type, index,
+                                           tegra_resource_unwrap(resource),
                                            offset);
 }
 
@@ -609,6 +610,18 @@ tegra_set_shader_buffers(struct pipe_context *pcontext, mesa_shader_stage shader
 {
    struct tegra_context *context = to_tegra_context(pcontext);
 
+   struct pipe_shader_buffer unwrapped[PIPE_MAX_SHADER_BUFFERS];
+   unsigned int i;
+
+   if (buffers) {
+      for (i = 0; i < count; i++) {
+         unwrapped[i] = buffers[i];
+         unwrapped[i].buffer = tegra_resource_unwrap(buffers[i].buffer);
+      }
+
+      buffers = unwrapped;
+   }
+
    context->gpu->set_shader_buffers(context->gpu, shader, start, count,
                                     buffers, writable_bitmask);
 }
@@ -620,6 +633,18 @@ tegra_set_shader_images(struct pipe_context *pcontext, mesa_shader_stage shader,
                         const struct pipe_image_view *images)
 {
    struct tegra_context *context = to_tegra_context(pcontext);
+
+   struct pipe_image_view views[PIPE_MAX_SHADER_IMAGES];
+   unsigned int i;
+
+   if (images) {
+      for (i = 0; i < count; i++) {
+         views[i] = images[i];
+         views[i].resource = tegra_resource_unwrap(images[i].resource);
+      }
+
+      images = views;
+   }
 
    context->gpu->set_shader_images(context->gpu, shader, start, count,
                                    unbind_num_trailing_slots, images);
@@ -1080,9 +1105,26 @@ tegra_launch_grid(struct pipe_context *pcontext,
 {
    struct tegra_context *context = to_tegra_context(pcontext);
 
-   /* XXX unwrap info->indirect? */
+   struct pipe_resource **globals = NULL;
+   struct pipe_grid_info grid = *info;
+   unsigned int i;
 
-   context->gpu->launch_grid(context->gpu, info);
+   grid.indirect = tegra_resource_unwrap(info->indirect);
+   grid.indirect_draw_count = tegra_resource_unwrap(info->indirect_draw_count);
+
+   if (info->globals && info->num_globals) {
+      globals = malloc(info->num_globals * sizeof(*globals));
+      if (!globals)
+         return;
+
+      for (i = 0; i < info->num_globals; i++)
+         globals[i] = tegra_resource_unwrap(info->globals[i]);
+
+      grid.globals = globals;
+   }
+
+   context->gpu->launch_grid(context->gpu, &grid);
+   free(globals);
 }
 
 static void
