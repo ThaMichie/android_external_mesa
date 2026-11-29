@@ -1002,6 +1002,40 @@ tegra_create_video_buffer(struct pipe_context *pcontext,
    return context->gpu->create_video_buffer(context->gpu, template);
 }
 
+static void
+tegra_set_patch_vertices(struct pipe_context *pcontext, uint8_t patch_vertices)
+{
+   struct tegra_context *context = to_tegra_context(pcontext);
+
+   context->gpu->set_patch_vertices(context->gpu, patch_vertices);
+}
+
+static void
+tegra_set_sample_locations(struct pipe_context *pcontext, size_t size,
+                           const uint8_t *locations)
+{
+   struct tegra_context *context = to_tegra_context(pcontext);
+
+   context->gpu->set_sample_locations(context->gpu, size, locations);
+}
+
+static void
+tegra_evaluate_depth_buffer(struct pipe_context *pcontext)
+{
+   struct tegra_context *context = to_tegra_context(pcontext);
+
+   context->gpu->evaluate_depth_buffer(context->gpu);
+}
+
+static void
+tegra_get_compute_state_info(struct pipe_context *pcontext, void *so,
+                             struct pipe_compute_state_object_info *info)
+{
+   struct tegra_context *context = to_tegra_context(pcontext);
+
+   context->gpu->get_compute_state_info(context->gpu, so, info);
+}
+
 static void *
 tegra_create_compute_state(struct pipe_context *pcontext,
                            const struct pipe_compute_state *template)
@@ -1313,6 +1347,21 @@ tegra_screen_context_create(struct pipe_screen *pscreen, void *priv,
    context->base.set_viewport_states = tegra_set_viewport_states;
    context->base.set_sampler_views = tegra_set_sampler_views;
    context->base.set_tess_state = tegra_set_tess_state;
+
+   /*
+    * Optional hooks: forward them only if the GPU driver implements them.
+    * The screen reports the GPU's capabilities, so frontends call some of
+    * these unconditionally when the matching capability is set (e.g.
+    * set_sample_locations() for ARB_sample_locations).
+    */
+   if (context->gpu->set_patch_vertices)
+      context->base.set_patch_vertices = tegra_set_patch_vertices;
+   if (context->gpu->set_sample_locations)
+      context->base.set_sample_locations = tegra_set_sample_locations;
+   if (context->gpu->evaluate_depth_buffer)
+      context->base.evaluate_depth_buffer = tegra_evaluate_depth_buffer;
+   if (context->gpu->get_compute_state_info)
+      context->base.get_compute_state_info = tegra_get_compute_state_info;
 
    context->base.set_debug_callback = tegra_set_debug_callback;
 
