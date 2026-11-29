@@ -33,6 +33,13 @@ struct tegra_resource {
    struct pipe_resource *gpu;
    unsigned int refcount;
 
+   /*
+    * Pitch-linear copy of the GPU resource for display, for scanout
+    * resources created without modifiers (see tegra_screen_resource_create()).
+    * Updated from the GPU resource in tegra_flush_resource().
+    */
+   struct pipe_resource *scanout;
+
    uint64_t modifier;
    uint32_t stride;
    uint32_t handle;
