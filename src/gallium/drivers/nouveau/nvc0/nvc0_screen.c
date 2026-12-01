@@ -664,7 +664,7 @@ nvc0_screen_resize_tls_area(struct nvc0_screen *screen,
 
    size = align(size, 1 << 17);
 
-   ret = nouveau_bo_new(screen->base.device, NV_VRAM_DOMAIN(&screen->base), 1 << 17, size,
+   ret = nouveau_bo_new(screen->base.device, NV_VRAM_DOMAIN_GPU_ONLY(&screen->base), 1 << 17, size,
                         NULL, &bo);
    if (ret)
       return ret;
@@ -1023,7 +1023,7 @@ nvc0_screen_create(struct nouveau_device *dev)
       FAIL_SCREEN_INIT("Error allocating TEXT area: %d\n", ret);
 
    /* 6 user uniform areas, 6 driver areas, and 1 for the runout */
-   ret = nouveau_bo_new(dev, NV_VRAM_DOMAIN(&screen->base), 1 << 12, 13 << 16, NULL,
+   ret = nouveau_bo_new(dev, NV_VRAM_DOMAIN_GPU_ONLY(&screen->base), 1 << 12, 13 << 16, NULL,
                         &screen->uniform_bo);
    if (ret)
       FAIL_SCREEN_INIT("Error allocating uniform BO: %d\n", ret);
@@ -1078,7 +1078,7 @@ nvc0_screen_create(struct nouveau_device *dev)
    PUSH_DATA (push, 0xff << 24);
 
    if (screen->eng3d->oclass < GM107_3D_CLASS) {
-      ret = nouveau_bo_new(dev, NV_VRAM_DOMAIN(&screen->base), 1 << 17, 1 << 20, NULL,
+      ret = nouveau_bo_new(dev, NV_VRAM_DOMAIN_GPU_ONLY(&screen->base), 1 << 17, 1 << 20, NULL,
                            &screen->poly_cache);
       if (ret)
          FAIL_SCREEN_INIT("Error allocating poly cache BO: %d\n", ret);
@@ -1089,7 +1089,7 @@ nvc0_screen_create(struct nouveau_device *dev)
       PUSH_DATA (push, 3);
    }
 
-   ret = nouveau_bo_new(dev, NV_VRAM_DOMAIN(&screen->base), 1 << 17, 1 << 17, NULL,
+   ret = nouveau_bo_new(dev, NV_VRAM_DOMAIN_GPU_ONLY(&screen->base), 1 << 17, 1 << 17, NULL,
                         &screen->txc);
    if (ret)
       FAIL_SCREEN_INIT("Error allocating txc BO: %d\n", ret);

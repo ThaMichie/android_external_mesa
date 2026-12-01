@@ -57,6 +57,7 @@ struct nouveau_screen {
    bool tegra_sector_layout;
 
    unsigned vram_domain;
+   unsigned gpu_only_flags; /* NOUVEAU_BO_COHERENT on Tegra, see NV_VRAM_DOMAIN_GPU_ONLY */
 
    struct {
       unsigned profiles_checked;
@@ -115,6 +116,11 @@ struct nouveau_pushbuf_priv {
 };
 
 #define NV_VRAM_DOMAIN(screen) ((screen)->vram_domain)
+/* Flags for VRAM-domain buffers the CPU never maps. On Tegra they live in system
+ * memory, and without NOUVEAU_BO_COHERENT the kernel cleans the CPU cache over
+ * every page of each of them on every pushbuf submission.
+ */
+#define NV_VRAM_DOMAIN_GPU_ONLY(screen) ((screen)->vram_domain | (screen)->gpu_only_flags)
 
 #ifdef NOUVEAU_ENABLE_DRIVER_STATISTICS
 # define NOUVEAU_DRV_STAT(s, n, v) do {         \
