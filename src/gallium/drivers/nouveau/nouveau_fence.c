@@ -25,6 +25,13 @@
 #include "nouveau_winsys.h"
 #include "nouveau_fence.h"
 #include "util/os_time.h"
+#include "util/os_file.h"
+#include "util/libsync.h"
+#include "drm-uapi/dma-buf.h"
+
+#include <errno.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
 
 #if DETECT_OS_POSIX
 #include <sched.h>
@@ -49,6 +56,7 @@ nouveau_fence_new(struct nouveau_context *nv, struct nouveau_fence **fence)
    new_fence->screen = nv->screen;
    new_fence->context = nv;
    new_fence->ref = 1;
+   new_fence->sync_fd = -1;
    list_inithead(&new_fence->work);
 
    *fence = new_fence;
@@ -127,6 +135,8 @@ nouveau_fence_del(struct nouveau_fence *fence)
    }
 
    nouveau_bo_ref(NULL, &fence->bo);
+   if (fence->sync_fd >= 0)
+      close(fence->sync_fd);
    FREE(fence);
 }
 
@@ -367,6 +377,9 @@ nouveau_fence_ref(struct nouveau_fence *fence, struct nouveau_fence **ref,
 bool
 nouveau_fence_wait(struct nouveau_fence *fence, struct util_debug_callback *debug)
 {
+   if (fence->imported)
+      return sync_wait(fence->sync_fd, -1) == 0;
+
    struct nouveau_fence_list *fence_list = &fence->screen->fence;
    simple_mtx_lock(&fence_list->lock);
    bool res = _nouveau_fence_wait(fence, debug);
@@ -388,8 +401,129 @@ nouveau_fence_next_if_current(struct nouveau_context *nv, struct nouveau_fence *
 bool
 nouveau_fence_signalled(struct nouveau_fence *fence)
 {
+   if (fence->imported)
+      return sync_wait(fence->sync_fd, 0) == 0;
+
    simple_mtx_lock(&fence->screen->fence.lock);
    bool ret = _nouveau_fence_signalled(fence);
    simple_mtx_unlock(&fence->screen->fence.lock);
    return ret;
+}
+
+/*
+ * Native fence fds without the new uAPI. Every fence has a bo of its own that
+ * the fence's submission references read-write (fence.emit), so the kernel
+ * attaches that submission's dma_fence to the bo's reservation object. Exporting
+ * the bo as a dma-buf and asking for its sync_file (Linux 6.0+) gives an fd that
+ * signals exactly when that submission has completed.
+ */
+static int
+nouveau_bo_export_sync_file(struct nouveau_bo *bo)
+{
+   int dmabuf_fd;
+   if (nouveau_bo_set_prime(bo, &dmabuf_fd))
+      return -1;
+
+   struct dma_buf_export_sync_file arg = {
+      .flags = DMA_BUF_SYNC_RW,
+      .fd = -1,
+   };
+   int ret;
+   do {
+      ret = ioctl(dmabuf_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &arg);
+   } while (ret == -1 && (errno == EINTR || errno == EAGAIN));
+   close(dmabuf_fd);
+   return ret ? -1 : arg.fd;
+}
+
+bool
+nouveau_fence_flush(struct nouveau_fence *fence)
+{
+   if (fence->imported)
+      return true;
+   simple_mtx_lock(&fence->screen->fence.lock);
+   bool ret = nouveau_fence_kick(fence);
+   /* The kick submitted everything emitted so far. _nouveau_fence_update only
+    * moves fences to FLUSHED when some fence has completed since the last
+    * update, so the state can lag; fence fds need it exact.
+    */
+   if (ret && fence->state == NOUVEAU_FENCE_STATE_EMITTED)
+      fence->state = NOUVEAU_FENCE_STATE_FLUSHED;
+   simple_mtx_unlock(&fence->screen->fence.lock);
+   return ret;
+}
+
+bool
+nouveau_fence_probe_sync_file(struct nouveau_screen *screen)
+{
+   struct nouveau_bo *bo = NULL;
+   if (nouveau_bo_new(screen->device, NOUVEAU_BO_GART, 0x1000, 0x1000, NULL, &bo))
+      return false;
+   int fd = nouveau_bo_export_sync_file(bo);
+   nouveau_bo_ref(NULL, &bo);
+   if (fd < 0)
+      return false;
+   close(fd);
+   return true;
+}
+
+int
+nouveau_fence_get_fd(struct pipe_screen *pscreen, struct pipe_fence_handle *pfence)
+{
+   struct nouveau_fence *fence = nouveau_fence(pfence);
+
+   if (fence->imported)
+      return os_dupfd_cloexec(fence->sync_fd);
+
+   /* a fence that has not been flushed yet has no submission to wait for */
+   simple_mtx_lock(&fence->screen->fence.lock);
+   bool flushed = fence->state >= NOUVEAU_FENCE_STATE_FLUSHED;
+   simple_mtx_unlock(&fence->screen->fence.lock);
+   if (!flushed)
+      return -1;
+
+   return nouveau_bo_export_sync_file(fence->bo);
+}
+
+void
+nouveau_fence_create_fd(struct pipe_context *pipe, struct pipe_fence_handle **pfence,
+                        int fd, enum pipe_fd_type type)
+{
+   struct nouveau_context *nv = nouveau_context(pipe);
+   struct nouveau_fence *fence = NULL;
+
+   assert(type == PIPE_FD_TYPE_NATIVE_SYNC);
+
+   fence = CALLOC_STRUCT(nouveau_fence);
+   if (fence) {
+      fence->screen = nv->screen;
+      fence->context = nv;
+      fence->ref = 1;
+      fence->imported = true;
+      fence->sync_fd = os_dupfd_cloexec(fd);
+      list_inithead(&fence->work);
+      if (fence->sync_fd < 0) {
+         FREE(fence);
+         fence = NULL;
+      }
+   }
+
+   nouveau_fence_ref(NULL, (struct nouveau_fence **)pfence, nv->screen);
+   *pfence = (struct pipe_fence_handle *)fence;
+}
+
+void
+nouveau_fence_server_sync(struct pipe_context *pipe, struct pipe_fence_handle *pfence,
+                          uint64_t timeline_value)
+{
+   struct nouveau_fence *fence = nouveau_fence(pfence);
+
+   /* No GPU-side wait on a sync_file with the old uAPI: wait on the CPU, as
+    * the callers without native fences did before. Fences of this context
+    * are ordered on its channel already.
+    */
+   if (fence->imported)
+      sync_wait(fence->sync_fd, -1);
+   else if (fence->context != nouveau_context(pipe))
+      nouveau_fence_wait(fence, NULL);
 }
