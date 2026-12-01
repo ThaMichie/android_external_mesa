@@ -192,10 +192,12 @@ nv50_miptree_get_handle(struct pipe_screen *pscreen,
 
    stride = mt->level[0].pitch;
 
-   return nouveau_screen_bo_get_handle(pscreen,
-                                       mt->base.bo,
-                                       stride,
-                                       whandle);
+   if (!nouveau_screen_bo_get_handle(pscreen, mt->base.bo, stride, whandle))
+      return false;
+
+   /* a plane imported at an offset into its buffer is exported the same way */
+   whandle->offset = mt->base.offset;
+   return true;
 }
 
 static inline bool
@@ -416,13 +418,27 @@ nv50_miptree_from_handle(struct pipe_screen *pscreen,
    if (!mt)
       return NULL;
 
-   mt->base.bo = nouveau_screen_bo_from_handle(pscreen, whandle, &stride);
+   /* Planes of a multi-planar buffer (NV12, YV12 from gralloc) share one
+    * dma-buf and start at an offset into it. The BO is imported whole; the
+    * plane offset goes into the resource, where the GPU address
+    * (base.address) and the CPU mapping (base.offset) both honour it.
+    */
+   struct winsys_handle bo_handle = *whandle;
+   bo_handle.offset = 0;
+
+   mt->base.bo = nouveau_screen_bo_from_handle(pscreen, &bo_handle, &stride);
    if (mt->base.bo == NULL) {
       FREE(mt);
       return NULL;
    }
+   if (whandle->offset >= mt->base.bo->size) {
+      nouveau_bo_ref(NULL, &mt->base.bo);
+      FREE(mt);
+      return NULL;
+   }
    mt->base.domain = mt->base.bo->flags & NOUVEAU_BO_APER;
-   mt->base.address = mt->base.bo->offset;
+   mt->base.offset = whandle->offset;
+   mt->base.address = mt->base.bo->offset + whandle->offset;
 
    mt->base.base = *templ;
    pipe_reference_init(&mt->base.base.reference, 1);
