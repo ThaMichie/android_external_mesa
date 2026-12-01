@@ -528,12 +528,16 @@ nvc0_miptree_create(struct pipe_screen *pscreen,
    }
    bo_config.nvc0.tile_mode = mt->level[0].tile_mode;
 
-   if (!bo_config.nvc0.memtype && (pt->usage == PIPE_USAGE_STAGING || pt->bind & PIPE_BIND_SHARED))
+   if (!bo_config.nvc0.memtype && (pt->usage == PIPE_USAGE_STAGING || pt->bind & PIPE_BIND_SHARED)) {
       mt->base.domain = NOUVEAU_BO_GART;
-   else
+      bo_flags = mt->base.domain;
+   } else {
+      /* not mapped by the CPU: transfers go through a staging buffer */
       mt->base.domain = NV_VRAM_DOMAIN(nouveau_screen(pscreen));
+      bo_flags = NV_VRAM_DOMAIN_GPU_ONLY(nouveau_screen(pscreen));
+   }
 
-   bo_flags = mt->base.domain | NOUVEAU_BO_NOSNOOP;
+   bo_flags |= NOUVEAU_BO_NOSNOOP;
 
    if (mt->base.base.bind & (PIPE_BIND_CURSOR | PIPE_BIND_DISPLAY_TARGET))
       bo_flags |= NOUVEAU_BO_CONTIG;

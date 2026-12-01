@@ -396,6 +396,14 @@ nouveau_screen_init(struct nouveau_screen *screen, struct nouveau_device *dev)
          screen->vram_domain = NOUVEAU_BO_GART;
    }
 
+   /* Tegra: all GPU memory is system memory and the GPU does not snoop the CPU
+    * caches. Buffers the CPU never maps get a coherent placement, so the kernel
+    * skips its per-submission cache maintenance for them, which otherwise costs
+    * milliseconds per frame for full-screen render targets.
+    */
+   if (dev->vram_size == 0 && screen->drm->version >= 0x01000202)
+      screen->gpu_only_flags = NOUVEAU_BO_COHERENT;
+
    ret = nouveau_object_new(&dev->object, 0, NOUVEAU_FIFO_CHANNEL_CLASS,
                             data, size, &screen->channel);
    if (ret)
