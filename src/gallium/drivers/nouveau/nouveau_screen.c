@@ -435,6 +435,10 @@ nouveau_screen_init(struct nouveau_screen *screen, struct nouveau_device *dev)
 
    pscreen->fence_reference = nouveau_screen_fence_ref;
    pscreen->fence_finish = nouveau_screen_fence_finish;
+   pscreen->fence_get_fd = nouveau_fence_get_fd;
+   screen->has_sync_file =
+      debug_get_bool_option("NOUVEAU_NATIVE_FENCE_FD", true) &&
+      nouveau_fence_probe_sync_file(screen);
 
    pscreen->query_memory_info = nouveau_query_memory_info;
    pscreen->get_driver_uuid = nouveau_driver_uuid;

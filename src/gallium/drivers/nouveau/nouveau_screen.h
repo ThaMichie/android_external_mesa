@@ -58,6 +58,7 @@ struct nouveau_screen {
 
    unsigned vram_domain;
    unsigned gpu_only_flags; /* NOUVEAU_BO_COHERENT on Tegra, see NV_VRAM_DOMAIN_GPU_ONLY */
+   bool has_sync_file; /* native fence fds through dma-buf sync_file export */
 
    struct {
       unsigned profiles_checked;

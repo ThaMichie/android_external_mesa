@@ -281,6 +281,7 @@ nvc0_init_screen_caps(struct nvc0_screen *screen)
    caps->vertex_element_instance_divisor = true;
    caps->conditional_render = true;
    caps->texture_barrier = true;
+   caps->native_fence_fd = screen->base.has_sync_file;
    caps->quads_follow_provoking_vertex_convention = true;
    caps->start_instance = true;
    caps->draw_indirect = true;

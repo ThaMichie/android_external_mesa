@@ -30,6 +30,9 @@ struct nouveau_fence {
    uint32_t sequence;
    uint32_t work_count;
    struct list_head work;
+   /* imported native fence (create_fence_fd): no bo, never on the fence list */
+   bool imported;
+   int sync_fd;
 };
 
 struct nouveau_fence_list {
@@ -74,6 +77,16 @@ void nouveau_fence_ref(struct nouveau_fence *, struct nouveau_fence **,
                        struct nouveau_screen *);
 
 void nouveau_fence_unref_bo(void *data); /* generic unref bo callback */
+
+/* native fence fds (EGL_ANDROID_native_fence_sync) */
+bool nouveau_fence_probe_sync_file(struct nouveau_screen *);
+/** emit and submit the fence even if the pushbuf is empty; false on error */
+MUST_CHECK bool nouveau_fence_flush(struct nouveau_fence *);
+int nouveau_fence_get_fd(struct pipe_screen *, struct pipe_fence_handle *);
+void nouveau_fence_create_fd(struct pipe_context *, struct pipe_fence_handle **,
+                             int fd, enum pipe_fd_type);
+void nouveau_fence_server_sync(struct pipe_context *, struct pipe_fence_handle *,
+                               uint64_t timeline_value);
 
 static inline struct nouveau_fence *
 nouveau_fence(struct pipe_fence_handle *fence)

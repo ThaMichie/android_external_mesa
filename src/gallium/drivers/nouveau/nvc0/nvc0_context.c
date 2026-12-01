@@ -88,6 +88,15 @@ nvc0_flush(struct pipe_context *pipe,
 
    PUSH_KICK(nvc0->base.pushbuf); /* fencing handled in kick_notify */
 
+   /* kick_notify emits the fence only when the pushbuf had commands. A fence
+    * fd needs a submitted fence even after an empty flush (EGL native fence
+    * sync right after the client flushed its work).
+    */
+   if (fence && *fence && (flags & PIPE_FLUSH_FENCE_FD) && !(flags & PIPE_FLUSH_DEFERRED)) {
+      if (!nouveau_fence_flush(nouveau_fence(*fence)))
+         NOUVEAU_ERR("failed to submit the fence of a fence fd flush\n");
+   }
+
    nouveau_context_update_frame_stats(&nvc0->base);
 }
 
@@ -454,6 +463,10 @@ nvc0_create(struct pipe_screen *pscreen, void *priv, unsigned ctxflags)
    pipe->svm_migrate = nvc0_svm_migrate;
 
    pipe->flush = nvc0_flush;
+   if (nvc0->screen->base.has_sync_file) {
+      pipe->create_fence_fd = nouveau_fence_create_fd;
+      pipe->fence_server_sync = nouveau_fence_server_sync;
+   }
    pipe->texture_barrier = nvc0_texture_barrier;
    pipe->memory_barrier = nvc0_memory_barrier;
    pipe->get_sample_position = nvc0_context_get_sample_position;
