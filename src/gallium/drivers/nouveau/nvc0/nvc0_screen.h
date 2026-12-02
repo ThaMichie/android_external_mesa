@@ -70,6 +70,10 @@ struct nvc0_screen {
    struct nvc0_context *cur_ctx;
    struct nvc0_graph_state save_state;
    simple_mtx_t state_lock;
+   /* under state_lock: two contexts have alternated on the channel, see
+    * nvc0_kick_shared(); NOUVEAU_KICK_PER_DRAW=1 sets it from the start
+    */
+   bool kick_per_draw;
 
    int num_occlusion_queries_active;
 
