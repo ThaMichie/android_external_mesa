@@ -30,6 +30,7 @@
 
 
 #include "xf86drm.h"
+#include "util/u_debug.h"
 #include "drm-uapi/nouveau_drm.h"
 
 
@@ -283,6 +284,23 @@ nvc0_destroy(struct pipe_context *pipe)
    nouveau_context_destroy(&nvc0->base);
 }
 
+/* End of a draw, clear or blit, with state_lock held. All contexts of a screen
+ * emit on one channel, each from its own pushbuf, and what a context emits relies
+ * on the state the channel is in. Once contexts alternate, each one's commands
+ * have to reach the channel before the other emits, so kick. As long as only one
+ * context draws there is nothing to order against, and kicking after every draw
+ * costs a submission ioctl (buffer validation, a fence, cache maintenance on
+ * Tegra) per draw instead of per flush. The first switch between two contexts
+ * turns the kicks on; the draws the first context had not submitted at that
+ * moment are the one place where the order can still be wrong.
+ */
+void
+nvc0_kick_shared(struct nvc0_context *nvc0)
+{
+   if (nvc0->screen->kick_per_draw)
+      PUSH_KICK(nvc0->base.pushbuf);
+}
+
 bool
 nvc0_default_kick_notify(struct nouveau_context *context)
 {
@@ -514,6 +532,8 @@ nvc0_create(struct pipe_screen *pscreen, void *priv, unsigned ctxflags)
       nvc0->state = screen->save_state;
       screen->cur_ctx = nvc0;
    }
+   if (debug_get_bool_option("NOUVEAU_KICK_PER_DRAW", false))
+      screen->kick_per_draw = true;
    simple_mtx_unlock(&screen->state_lock);
 
    nouveau_pushbuf_bufctx(nvc0->base.pushbuf, nvc0->bufctx);

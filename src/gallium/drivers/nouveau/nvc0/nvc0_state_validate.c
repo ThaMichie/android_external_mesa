@@ -803,8 +803,11 @@ nvc0_switch_pipe_context(struct nvc0_context *ctx_to)
    unsigned s;
 
    simple_mtx_assert_locked(&ctx_to->screen->state_lock);
-   if (ctx_from)
+   if (ctx_from) {
+      /* two live contexts take turns from here on: see nvc0_kick_shared() */
+      ctx_to->screen->kick_per_draw = true;
       ctx_to->state = ctx_from->state;
+   }
    else
       ctx_to->state = ctx_to->screen->save_state;
 
