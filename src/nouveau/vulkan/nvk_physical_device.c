@@ -108,6 +108,15 @@ nvk_has_astc(const struct nv_device_info *info)
    return info->type == NV_DEVICE_TYPE_SOC && info->cls_eng3d >= KEPLER_C;
 }
 
+static bool
+nvk_has_etc2(const struct nv_device_info *info)
+{
+   /* ETC2 and EAC are texturable on the same chips as ASTC (Tegra TK1 and
+    * later, see Format::supports_texturing() in nil), so the feature follows.
+    */
+   return info->type == NV_DEVICE_TYPE_SOC && info->cls_eng3d >= KEPLER_C;
+}
+
 static void
 nvk_get_device_extensions(const struct nvk_instance *instance,
                           const struct nv_device_info *info,
@@ -360,7 +369,7 @@ nvk_get_device_features(const struct nv_device_info *info,
       .alphaToOne = true,
       .multiViewport = true,
       .samplerAnisotropy = true,
-      .textureCompressionETC2 = false,
+      .textureCompressionETC2 = nvk_has_etc2(info),
       .textureCompressionBC = true,
       .textureCompressionASTC_LDR = nvk_has_astc(info),
       .occlusionQueryPrecise = true,
