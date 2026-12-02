@@ -82,8 +82,35 @@ MESA3D_GLES_BINS := \
     $($(M_TARGET_PREFIX)MESA3D_LIBGLESV1_BIN) \
     $($(M_TARGET_PREFIX)MESA3D_LIBGLESV2_BIN) \
 
+# Rust: NVK's shader compiler (NAK) is written in Rust. Built hermetically from the
+# tree: AOSP's own Rust toolchain (prebuilts/rust-toolchain, the version Soong uses,
+# BOARD_MESA3D_RUST_VERSION to override; its Android std is panic=abort, like all
+# device Rust Soong builds) and the crates NAK uses from external/rust/android-crates-io
+# (copied over the meson wrap directories, meson never downloads: --wrap-mode=nodownload).
+# Two host tools are not in the tree: bindgen >= 0.71.1 other than 0.72.0 (Mesa refuses
+# AOSP's 0.72.0, meson.build "known to be buggy") and cbindgen >= 0.28 (NVK's nil), from
+# BOARD_MESA3D_RUST_BIN_DIR (default ~/.cargo/bin: `cargo install bindgen-cli cbindgen`).
+MESA3D_RUST :=
+ifneq ($(filter nouveau,$(BOARD_MESA3D_VULKAN_DRIVERS)),)
+MESA3D_RUST := true
+endif
+MESA3D_RUST_TARGET_arm64 := aarch64-linux-android
+MESA3D_RUST_TARGET_arm   := armv7-linux-androideabi
+MESA3D_RUST_RTDIR_arm64  := aarch64
+MESA3D_RUST_RTDIR_arm    := arm
+MESA3D_RUST_VERSION := $(or $(BOARD_MESA3D_RUST_VERSION),$(shell sed -n 's/^[[:space:]]*RustDefaultVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' build/soong/rust/config/global.go))
+MESA3D_RUST_TOOLCHAIN := prebuilts/rust-toolchain/linux-x86/$(MESA3D_RUST_VERSION)
+MESA3D_RUST_BIN_DIR := $(or $(BOARD_MESA3D_RUST_BIN_DIR),$(HOME)/.cargo/bin)
+MESA3D_RUST_CRATES := syn-2-rs:syn quote-1-rs:quote proc-macro2-1-rs:proc-macro2 paste-1-rs:paste \
+	rustc-hash-2-rs:rustc-hash unicode-ident-1-rs:unicode-ident
+MESA3D_CLANG_DIR := $(AOSP_ABSOLUTE_PATH)/$(LLVM_PREBUILTS_PATH)
+# One PATH: AOSP's rustc first, then Mesa's build tools, then bindgen/cbindgen
+MESA3D_PATH := $(if $(MESA3D_RUST),$(AOSP_ABSOLUTE_PATH)/$(MESA3D_RUST_TOOLCHAIN)/bin:)$(AOSP_ABSOLUTE_PATH)/prebuilts/mesa-build-dep/bin$(if $(MESA3D_RUST),:$(MESA3D_RUST_BIN_DIR))
+MESA3D_RUST_ENV := $(if $(MESA3D_RUST),LIBCLANG_PATH=$(MESA3D_CLANG_DIR)/../lib)
+
 MESON_GEN_NINJA := \
-	cd $(MESON_OUT_DIR) && PATH=$(AOSP_ABSOLUTE_PATH)/prebuilts/mesa-build-dep/bin:/usr/bin:/usr/local/bin:$$PATH meson ./build \
+	cd $(MESON_OUT_DIR) && PATH=$(MESA3D_PATH):/usr/bin:/usr/local/bin:$$PATH $(MESA3D_RUST_ENV) meson ./build \
+	$(if $(MESA3D_RUST),--wrap-mode=nodownload)                                  \
 	--cross-file $(call relative-to-absolute,$(MESON_GEN_DIR))/aosp_cross        \
 	--buildtype=release                                                          \
 	-Dplatforms=android                                                          \
@@ -101,9 +128,22 @@ MESON_GEN_NINJA := \
 	-Dandroid-libbacktrace=disabled                                              \
 	$(BOARD_MESA3D_MESON_ARGS)                                                   \
 
-MESON_BUILD := PATH=$(AOSP_ABSOLUTE_PATH)/prebuilts/mesa-build-dep/bin:/usr/bin:/bin:/sbin:$$PATH ninja -C $(MESON_OUT_DIR)/build
+MESON_BUILD := PATH=$(MESA3D_PATH):/usr/bin:/bin:/sbin:$$PATH $(MESA3D_RUST_ENV) ninja -C $(MESON_OUT_DIR)/build
 
 $(MESON_GEN_FILES_TARGET): MESON_CPU_FAMILY := $(subst arm64,aarch64,$(TARGET_$(M_TARGET_PREFIX)ARCH))
+$(MESON_GEN_FILES_TARGET): PRIVATE_RUST := $(MESA3D_RUST)
+$(MESON_GEN_FILES_TARGET): PRIVATE_RUST_TARGET := $(MESA3D_RUST_TARGET_$(TARGET_$(M_TARGET_PREFIX)ARCH))
+$(MESON_GEN_FILES_TARGET): PRIVATE_RUST_UNWIND := $(wildcard $(MESA3D_CLANG_DIR)/../lib/clang/*/lib/linux/$(MESA3D_RUST_RTDIR_$(TARGET_$(M_TARGET_PREFIX)ARCH))/libunwind.a)
+$(MESON_GEN_FILES_TARGET): PRIVATE_CLANG_RESOURCE_INC := $(wildcard $(MESA3D_CLANG_DIR)/../lib/clang/*/include)
+MESA3D_RUST_CRT := $(SOONG_$(M_TARGET_PREFIX)TARGET_OBJECT_crtbegin_dynamic.vendor) $(SOONG_$(M_TARGET_PREFIX)TARGET_OBJECT_crtend_android.vendor)
+MESA3D_RUST_LIBS := $(foreach l,c m dl log,$($(M_TARGET_PREFIX)TARGET_OUT_INTERMEDIATES)/SHARED_LIBRARIES/lib$(l).vendor_intermediates/lib$(l).vendor.so)
+$(MESON_GEN_FILES_TARGET): PRIVATE_RUST_CRTBEGIN := $(call relative-to-absolute,$(word 1,$(MESA3D_RUST_CRT)))
+$(MESON_GEN_FILES_TARGET): PRIVATE_RUST_CRTEND := $(call relative-to-absolute,$(word 2,$(MESA3D_RUST_CRT)))
+$(MESON_GEN_FILES_TARGET): PRIVATE_RUST_LIBS := $(foreach f,$(MESA3D_RUST_LIBS),$(call relative-to-absolute,$(f)))
+$(MESON_GEN_FILES_TARGET): PRIVATE_RUST_CXX_DIR := $(MESA3D_CLANG_DIR)/../android_libc++/platform/$(MESA3D_RUST_RTDIR_$(TARGET_$(M_TARGET_PREFIX)ARCH))/lib
+ifneq ($(MESA3D_RUST),)
+$(MESON_GEN_FILES_TARGET): $(MESA3D_RUST_CRT) $(MESA3D_RUST_LIBS)
+endif
 
 define create-pkgconfig
 echo -e "Name: $2" \
@@ -267,6 +307,21 @@ $(MESON_GEN_FILES_TARGET): $(sort $(shell find -L $(MESA3D_TOP) -not -path '*/\.
 		"cpu_family = '$(MESON_CPU_FAMILY)'\n"                                                                            \
 		"cpu = '$(MESON_CPU_FAMILY)'\n"                                                                                   \
 		"endian = 'little'" > $(dir $@)/aosp_cross
+ifneq ($(MESA3D_RUST),)
+	# Rust links the way Soong links Rust for the device (build/soong/rust/config/
+	# global.go): panic=abort, no native libraries from rustc (-Z link-native-libraries=no),
+	# -nostdlib, and the vendor crt objects and libraries by full path. Rust only
+	# builds static libraries linked into the C libraries above; this link is meson's
+	# sanity-check executable.
+	sed -i "s|^\( *\[binaries\]\)$$|\1\n rust = ['rustc', '--target=$(PRIVATE_RUST_TARGET)', '-C', 'panic=abort', '-Z', 'link-native-libraries=no'$(foreach a,--target=$(PRIVATE_RUST_TARGET)31 -nostdlib -Wl$(comma)-Bdynamic $(PRIVATE_RUST_CRTBEGIN) $(PRIVATE_RUST_LIBS) $(PRIVATE_RUST_UNWIND) $(PRIVATE_RUST_CRTEND),$(comma) '-C'$(comma) 'link-arg=$(a)')]\n rust_ld = '$(MESA3D_CLANG_DIR)/clang'|" $(dir $@)/aosp_cross
+	# meson looks for -lc++ by name when Rust code links C++ code: the toolchain's own
+	# libc++ directory (the prebuilt the vendor libc++ module comes from)
+	sed -i "s|^\( *cpp_link_args = \[\)|\1'-L$(PRIVATE_RUST_CXX_DIR)', |" $(dir $@)/aosp_cross
+	# bindgen parses Mesa's headers with the C flags; -nostdlibinc hides clang's own
+	# headers (stdarg.h), so add its resource directory
+	sed -n "s|^ *c_args = \[\(.*\)'']$$| bindgen_clang_arguments = [\1'-isystem', '$(PRIVATE_CLANG_RESOURCE_INC)']|p" $(dir $@)/aosp_cross > $(dir $@)/bindgen_args
+	sed -i "/^ *needs_exe_wrapper/r $(dir $@)/bindgen_args" $(dir $@)/aosp_cross
+endif
 
 	#
 	$(foreach pkg, $(MESON_GEN_PKGCONFIGS), $(call create-pkgconfig,$(dir $@),$(word 1, $(subst :, ,$(pkg))),$(word 2, $(subst :, ,$(pkg)))))
@@ -281,6 +336,15 @@ $(MESON_OUT_DIR)/.build.timestamp: $(MESON_GEN_FILES_TARGET) $(link_deps)
 	# Meson will update timestamps in sources directory, continuously retriggering the build
 	# even if nothing changed. Copy sources into intermediate dir to avoid this effect.
 	cp -r $(MESA3D_TOP)/* $(dir $@)
+ifneq ($(MESA3D_RUST),)
+	# The crates NAK needs, from the tree instead of crates.io: each one replaces the
+	# directory its meson wrap names, with Mesa's meson.build for it from packagefiles/
+	$(foreach c,$(MESA3D_RUST_CRATES), \
+	  d=$$(sed -n 's/^directory = //p' $(dir $@)/subprojects/$(word 1,$(subst :, ,$(c))).wrap) && \
+	  rm -rf $(dir $@)/subprojects/$$d && \
+	  cp -r $(AOSP_ABSOLUTE_PATH)/external/rust/android-crates-io/crates/$(word 2,$(subst :, ,$(c))) $(dir $@)/subprojects/$$d && \
+	  cp $(dir $@)/subprojects/packagefiles/$(word 1,$(subst :, ,$(c)))/meson.build $(dir $@)/subprojects/$$d/ ;)
+endif
 ifneq ($(MESON_GEN_LLVM_STUB),)
 	mkdir -p $(dir $@)/subprojects/llvm/
 	echo -e "project('llvm', 'cpp', version : '$(MESON_LLVM_VERSION)')\n" \
