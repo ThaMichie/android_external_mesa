@@ -60,15 +60,17 @@ nvk_android_ahb_image_init(struct nvk_device *dev,
    if (result != VK_SUCCESS)
       return result;
 
-   /* Append the explicit modifier info using Mesa runtime helpers */
-   __vk_append_struct(img->vk.android_deferred_create_info, &eci);
-
+   /* The buffer's modifier and layout, imported as a dma-buf, chained on a
+    * local copy: the deferred info outlives this function.
+    */
+   VkImageCreateInfo create_info = *img->vk.android_deferred_create_info;
    VkExternalMemoryImageCreateInfo external_info = {
       .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+      .pNext = create_info.pNext,
       .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
    };
-
-   __vk_append_struct(img->vk.android_deferred_create_info, &external_info);
+   eci.pNext = &external_info;
+   create_info.pNext = &eci;
 
    /* Save the received tiling (OPTIMAL/LINEAR) and spoof the state
     * to force nvk_image_init to step inside the DRM_FORMAT_MODIFIER block.
@@ -78,8 +80,24 @@ nvk_android_ahb_image_init(struct nvk_device *dev,
 
    img->vk.drm_format_mod = eci.drmFormatModifier;
 
-   /* Call nvk_image_init directly with the appended deferred info */
-   result = nvk_image_init(dev, img, img->vk.android_deferred_create_info);
+   /* nvk_image_init() runs vk_image_init() a second time.  Keep what was
+    * set up at vkCreateImage or by the application since: the object base
+    * (debug name, private data, client_visible), the AHB handle type (the
+    * deferred chain has none, the local one says DMA_BUF) and the
+    * compression flags (their struct is not in the deferred chain).
+    */
+   const struct vk_object_base base = img->vk.base;
+   const VkExternalMemoryHandleTypeFlags handle_types =
+      img->vk.external_handle_types;
+   const VkImageCompressionFlagsEXT compr_flags = img->vk.compr_flags;
+
+   result = nvk_image_init(dev, img, &create_info);
+
+   /* The re-init gave the base a new, empty private data array */
+   util_sparse_array_finish(&img->vk.base.private_data);
+   img->vk.base = base;
+   img->vk.external_handle_types = handle_types;
+   img->vk.compr_flags = compr_flags;
 
    /* Restore the original tiling to preserve Vulkan API correctness */
    img->vk.tiling = original_tiling;
