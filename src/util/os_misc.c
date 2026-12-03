@@ -168,7 +168,10 @@ os_log_message(const char *message)
  *  3) replace "MESA_" or prepend with "mesa."
  *  4) look for "debug.mesa." prefix
  *  5) look for "vendor.mesa." prefix
- *  6) look for "mesa." prefix
+ *
+ * The bare "mesa." prefix is not looked up: no property context covers it, so
+ * it is default_prop, which SELinux lets hardly any vendor process read, and a
+ * vendor policy is not allowed to label names outside its own namespaces.
  *
  * For example:
  *  - MESA_EXTENSION_OVERRIDE -> mesa.extension.override
@@ -194,7 +197,7 @@ os_get_android_option(const char *name)
    }
 
    /* prefixes to search sorted by preference */
-   const char *prefices[] = { "debug.", "vendor.", "" };
+   const char *prefices[] = { "debug.", "vendor." };
    char full_key[PROP_NAME_MAX];
    int len = 0;
    for (int i = 0; i < ARRAY_SIZE(prefices); i++) {
