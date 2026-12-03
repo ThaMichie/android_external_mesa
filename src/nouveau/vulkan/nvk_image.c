@@ -1272,10 +1272,24 @@ nvk_CreateImage(VkDevice _device,
    if (!image)
       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   if (vk_image_is_android_hardware_buffer(&image->vk)) {
+#if DETECT_OS_ANDROID && ANDROID_API_LEVEL >= 26
+   /* The layout of an AHB image comes from the buffer, which is only known
+    * when memory is bound: defer nvk_image_init() until then
+    * (nvk_android_ahb_image_init).  The deferred create info needs the
+    * vk_image fields (resolved format, flags), and vk_image_init() is also
+    * what sets android_buffer_type, so check the create info itself.
+    */
+   const VkExternalMemoryImageCreateInfo *ext_info =
+      vk_find_struct_const(pCreateInfo->pNext,
+                           EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
+   if (ext_info && (ext_info->handleTypes &
+                    VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID)) {
+      vk_image_init(&dev->vk, &image->vk, pCreateInfo);
+      assert(vk_image_is_android_hardware_buffer(&image->vk));
       result = vk_android_init_deferred_image(&dev->vk, &image->vk,
-                                              pCreateInfo, &dev->vk.alloc);
+                                              pCreateInfo, pAllocator);
       if (result != VK_SUCCESS) {
+         vk_image_finish(&image->vk);
          vk_free2(&dev->vk.alloc, pAllocator, image);
          return result;
       }
@@ -1284,6 +1298,7 @@ nvk_CreateImage(VkDevice _device,
 
       return VK_SUCCESS;
    }
+#endif
 
    result = nvk_image_init(dev, image, pCreateInfo);
    if (result != VK_SUCCESS) {
@@ -1336,6 +1351,10 @@ nvk_DestroyImage(VkDevice device,
       return;
 
    nvk_image_finish(dev, image, pAllocator);
+#if DETECT_OS_ANDROID
+   vk_free2(&dev->vk.alloc, pAllocator,
+            image->vk.android_deferred_create_info);
+#endif
    vk_free2(&dev->vk.alloc, pAllocator, image);
 }
 
@@ -1375,6 +1394,13 @@ nvk_get_image_memory_requirements(struct nvk_device *dev,
       size_B = image->image_size_B;
       align_B = image->image_align_B;
    }
+
+   /* An AHB image has no layout before its first bind (it comes from the
+    * buffer): size 0 is what an AHB export allocation takes, but the
+    * alignment must still be a power of two.
+    */
+   if (image->plane_count == 0)
+      align_B = pdev->nvkmd->bind_align_B;
 
    pMemoryRequirements->memoryRequirements.memoryTypeBits = memory_types;
    pMemoryRequirements->memoryRequirements.alignment = align_B;
@@ -1708,19 +1734,15 @@ nvk_bind_image_memory(struct nvk_device *dev,
    assert(mem != NULL);
 
 #if DETECT_OS_ANDROID && ANDROID_API_LEVEL >= 26
-   /* Catch AHB images that need their deferred layout compiled before plane binding */
+   /* An AHB image gets its layout from the buffer on its first bind */
    if (vk_image_is_android_hardware_buffer(&image->vk) &&
-       image->vk.android_deferred_create_info) {
-
+       image->plane_count == 0) {
+      assert(image->vk.android_deferred_create_info);
       assert(mem->vk.ahardware_buffer != NULL);
 
       result = nvk_android_ahb_image_init(dev, image, mem->vk.ahardware_buffer);
       if (result != VK_SUCCESS)
          return result;
-
-      /* Free the deferred info to prevent re-initialization */
-      vk_free2(&dev->vk.alloc, NULL, image->vk.android_deferred_create_info);
-      image->vk.android_deferred_create_info = NULL;
    }
 #endif
 
