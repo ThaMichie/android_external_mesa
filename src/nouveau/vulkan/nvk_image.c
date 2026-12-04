@@ -1247,6 +1247,14 @@ nvk_image_finish(struct nvk_device *dev, struct nvk_image *image,
 
    simple_mtx_destroy(&image->tiled_shadow_mutex);
 
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+   /* The memory vk_android_import_anb() imported for a swapchain image */
+   if (image->vk.anb_memory != VK_NULL_HANDLE) {
+      dev->vk.dispatch_table.FreeMemory(nvk_device_to_handle(dev),
+                                        image->vk.anb_memory, pAllocator);
+   }
+#endif
+
    vk_image_finish(&image->vk);
 }
 
